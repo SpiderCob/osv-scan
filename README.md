@@ -87,10 +87,10 @@ dep-scan  requirements.txt (PyPI) · 42 packages
 ## Python API
 
 ```python
-import dep_scanner
+import osv_scan
 
 # scan a file on disk
-result = dep_scanner.scan("requirements.txt")
+result = osv_scan.scan("requirements.txt")
 
 print(result.highest_severity)       # 'CRITICAL'
 print(result.packages_scanned)       # 42
@@ -101,7 +101,7 @@ for finding in result.critical:
     print("Fix:", finding.fix_versions[0] if finding.fix_versions else "none")
 
 # scan content directly (no file needed)
-result = dep_scanner.scan_text(
+result = osv_scan.scan_text(
     "requests==2.27.0\ndjango==3.2.1",
     ecosystem="PyPI",
 )
@@ -135,7 +135,7 @@ data = result.to_dict()
 ```yaml
 - name: Scan dependencies
   run: |
-    pip install dep-scanner
+    pip install osv-scan
     dep-scan --fail-on high requirements.txt
 ```
 
