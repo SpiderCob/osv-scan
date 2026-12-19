@@ -421,6 +421,52 @@ class TestScanResult(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Integration test (hits OSV.dev — skipped in offline CI)
 # ---------------------------------------------------------------------------
+# scan_text must pick the right parser when an ecosystem has several manifest
+# types. Regression: 0.2.0 inverted ECOSYSTEM_MAP, so PyPI always used the
+# pyproject parser and npm the lockfile parser; requirements text and
+# package.json content silently produced zero packages (a false "clean").
+# These stub the OSV call, so they run offline.
+# ---------------------------------------------------------------------------
+
+class TestScanTextParserSelection(unittest.TestCase):
+    def _scan(self, content, eco, source="<text>"):
+        with patch("osv_scan._scanner.query_batch", return_value=[]):
+            return osv_scan.scan_text(content, ecosystem=eco, source=source)
+
+    def test_requirements_text_pypi(self):
+        r = self._scan("requests==2.27.0\ndjango==3.2.1\n", "PyPI")
+        self.assertEqual(r.packages_scanned, 2)
+
+    def test_requirements_text_with_arbitrary_source_label(self):
+        r = self._scan("requests==2.27.0\n", "PyPI", source="test")
+        self.assertEqual(r.packages_scanned, 1)
+
+    def test_pyproject_text_pypi(self):
+        content = '[project]\nname = "x"\ndependencies = ["requests==2.27.0"]\n'
+        r = self._scan(content, "PyPI", source="pyproject.toml")
+        self.assertEqual(r.packages_scanned, 1)
+
+    def test_pyproject_text_without_source_hint(self):
+        content = '[project]\nname = "x"\ndependencies = ["requests==2.27.0"]\n'
+        r = self._scan(content, "PyPI")
+        self.assertEqual(r.packages_scanned, 1)
+
+    def test_package_json_text_npm(self):
+        r = self._scan('{"dependencies": {"lodash": "4.17.20"}}', "npm")
+        self.assertEqual(r.packages_scanned, 1)
+
+    def test_package_lock_text_npm(self):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {
+            "": {}, "node_modules/lodash": {"version": "4.17.20"}}})
+        r = self._scan(lock, "npm", source="package-lock.json")
+        self.assertEqual(r.packages_scanned, 1)
+
+    def test_unknown_ecosystem_still_raises(self):
+        with self.assertRaises(ValueError):
+            osv_scan.scan_text("x==1", ecosystem="Nope")
+
+
+# ---------------------------------------------------------------------------
 
 @unittest.skipIf(os.environ.get("OFFLINE"), "skipped in offline mode")
 class TestLiveOsvScan(unittest.TestCase):

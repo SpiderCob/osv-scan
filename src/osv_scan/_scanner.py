@@ -116,13 +116,31 @@ def scan_text(content: str, ecosystem: str, source: str = "<text>") -> ScanResul
     """
     start = time.time()
 
-    eco_to_type = {v: k for k, v in ECOSYSTEM_MAP.items()}
-    manifest_type = eco_to_type.get(ecosystem)
-    if not manifest_type:
+    # Several manifest types share one ecosystem (requirements.txt and
+    # pyproject.toml are both PyPI; package.json and package-lock.json are
+    # both npm). Inverting ECOSYSTEM_MAP into a dict keeps only the last of
+    # them, so requirements text was parsed as TOML and silently returned no
+    # packages -- a false "clean". Instead: prefer the type named by `source`
+    # when it is a known manifest filename, then try each remaining type for
+    # the ecosystem and keep the first that finds packages.
+    candidates = [t for t, eco in ECOSYSTEM_MAP.items() if eco == ecosystem]
+    if not candidates:
         raise ValueError(
             f"Unknown ecosystem: {ecosystem!r}. "
-            f"Valid options: {sorted(ECOSYSTEM_MAP.values())}"
+            f"Valid options: {sorted(set(ECOSYSTEM_MAP.values()))}"
         )
+    hinted = detect_manifest(source)
+    if hinted in candidates:
+        candidates.remove(hinted)
+        candidates.insert(0, hinted)
 
-    packages = PARSERS[manifest_type](content)
+    packages: list = []
+    for manifest_type in candidates:
+        try:
+            packages = PARSERS[manifest_type](content)
+        except Exception:
+            packages = []
+        if packages:
+            break
+
     return _build_result(packages, ecosystem, source, start)
