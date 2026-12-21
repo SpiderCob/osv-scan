@@ -12,6 +12,8 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Tuple
 
+from ._lockfiles import parse_pnpm_lock, parse_poetry_lock, parse_yarn_lock
+
 # Ecosystem labels used by OSV.dev
 ECOSYSTEM_MAP: Dict[str, str] = {
     "requirements": "PyPI",
@@ -21,9 +23,13 @@ ECOSYSTEM_MAP: Dict[str, str] = {
     "go_mod": "Go",
     "cargo_toml": "crates.io",
     "pom_xml": "Maven",
+    "poetry_lock": "PyPI",
+    "yarn_lock": "npm",
+    "pnpm_lock": "npm",
 }
 
 Package = Tuple[str, str, str]  # (name, version, ecosystem)
+Skipped = Tuple[str, str, str]  # (name, spec, reason) -- listed but NOT checked
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +48,12 @@ def detect_manifest(path: str) -> Optional[str]:
         return "cargo_toml"
     if name == "pom.xml":
         return "pom_xml"
+    if name == "poetry.lock":
+        return "poetry_lock"
+    if name == "yarn.lock":
+        return "yarn_lock"
+    if name == "pnpm-lock.yaml":
+        return "pnpm_lock"
     if name == "pyproject.toml":
         return "pyproject_toml"
     # requirements.txt, requirements-dev.txt, requirements/*.txt …
@@ -67,20 +79,39 @@ def _parse_pep508_pin(spec: str) -> Optional[Tuple[str, str]]:
     return m.group(1).lower().replace("_", "-"), m.group(3).strip()
 
 
-def parse_requirements(content: str) -> List[Package]:
+def _note_unpinned(spec: str, skipped: Optional[List[Skipped]]) -> None:
+    if skipped is None:
+        return
+    spec = spec.split("#")[0].split(";")[0].strip()
+    m = re.match(r"^([A-Za-z0-9_.-]+)", spec)
+    if m:
+        skipped.append((m.group(1).lower().replace("_", "-"), spec,
+                        "not pinned with == (OSV needs an exact version)"))
+
+
+def parse_requirements(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse requirements.txt — only pinned (==) versions."""
     packages: List[Package] = []
     for line in content.splitlines():
         line = line.strip()
-        if not line or line.startswith(("#", "-")):
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("-"):
+            if skipped is not None and re.match(
+                r"^(-r|--requirement|-c|--constraint|-e|--editable)\b", line
+            ):
+                skipped.append((line.split(None, 1)[-1], line,
+                                "included or editable entry, not followed"))
             continue
         pin = _parse_pep508_pin(line)
         if pin:
             packages.append((pin[0], pin[1], "PyPI"))
+        else:
+            _note_unpinned(line, skipped)
     return packages
 
 
-def parse_package_json(content: str) -> List[Package]:
+def parse_package_json(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse package.json dependencies + devDependencies."""
     try:
         data = json.loads(content)
@@ -93,16 +124,20 @@ def parse_package_json(content: str) -> List[Package]:
             if not isinstance(spec, str):
                 continue
             if spec in ("*", "latest", "next", "beta") or re.match(r"^(file:|git[+@]|http)", spec):
+                if skipped is not None:
+                    skipped.append((name, spec, "tag, wildcard or non-registry spec"))
                 continue
             # Strip leading range operators and take first part
             clean = re.sub(r"^[\^~>=<v]+", "", spec.split("||")[0].strip())
             clean = re.split(r"\s+", clean)[0]
             if re.match(r"^\d+\.\d+", clean):
                 packages.append((name, clean, "npm"))
+            elif skipped is not None:
+                skipped.append((name, spec, "range could not be reduced to a version"))
     return packages
 
 
-def parse_package_lock(content: str) -> List[Package]:
+def parse_package_lock(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse package-lock.json (v1, v2, v3)."""
     try:
         data = json.loads(content)
@@ -136,7 +171,7 @@ def parse_package_lock(content: str) -> List[Package]:
     return packages
 
 
-def parse_go_mod(content: str) -> List[Package]:
+def parse_go_mod(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse go.mod require blocks."""
     packages: List[Package] = []
     in_block = False
@@ -162,7 +197,7 @@ def parse_go_mod(content: str) -> List[Package]:
     return packages
 
 
-def parse_cargo_toml(content: str) -> List[Package]:
+def parse_cargo_toml(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse Cargo.toml [dependencies] / [dev-dependencies] sections."""
     packages: List[Package] = []
     in_deps = False
@@ -196,7 +231,7 @@ def parse_cargo_toml(content: str) -> List[Package]:
     return packages
 
 
-def parse_pom_xml(content: str) -> List[Package]:
+def parse_pom_xml(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """Parse Maven pom.xml <dependency> blocks."""
     packages: List[Package] = []
     try:
@@ -212,14 +247,20 @@ def parse_pom_xml(content: str) -> List[Package]:
         group = (dep.findtext(f"{ns}groupId") or "").strip()
         artifact = (dep.findtext(f"{ns}artifactId") or "").strip()
         version = (dep.findtext(f"{ns}version") or "").strip()
-        if not (group and artifact and version) or version.startswith("$"):
+        if not (group and artifact):
+            continue
+        if not version or version.startswith("$"):
+            if skipped is not None:
+                why = ("version is a property placeholder, not resolved"
+                       if version else "no version here: inherited from a parent POM or dependencyManagement")
+                skipped.append((f"{group}:{artifact}", version or "(none)", why))
             continue
         packages.append((f"{group}:{artifact}", version, "Maven"))
 
     return packages
 
 
-def parse_pyproject_toml(content: str) -> List[Package]:
+def parse_pyproject_toml(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
     """
     Parse a PEP 621 pyproject.toml's [project.dependencies] and
     [project.optional-dependencies].* arrays — only pinned (==) entries.
@@ -247,6 +288,8 @@ def parse_pyproject_toml(content: str) -> List[Package]:
                 pin = _parse_pep508_pin(m.group(1))
                 if pin:
                     packages.append((pin[0], pin[1], "PyPI"))
+                else:
+                    _note_unpinned(m.group(1), skipped)
             if "]" in line:
                 in_array = False
             continue
@@ -268,6 +311,8 @@ def parse_pyproject_toml(content: str) -> List[Package]:
             pin = _parse_pep508_pin(m.group(1))
             if pin:
                 packages.append((pin[0], pin[1], "PyPI"))
+            else:
+                _note_unpinned(m.group(1), skipped)
         in_array = "]" not in rest
 
     return packages
@@ -285,7 +330,26 @@ PARSERS = {
     "go_mod": parse_go_mod,
     "cargo_toml": parse_cargo_toml,
     "pom_xml": parse_pom_xml,
+    "poetry_lock": parse_poetry_lock,
+    "yarn_lock": parse_yarn_lock,
+    "pnpm_lock": parse_pnpm_lock,
 }
+
+
+def parse_manifest_ex(path: str) -> Tuple[List[Package], str, List[Skipped]]:
+    """Like parse_manifest, but also returns the entries that were listed in the
+    file and could NOT be checked (unpinned, property versions, ...)."""
+    manifest_type = detect_manifest(path)
+    if manifest_type is None:
+        raise ValueError(
+            f"Unrecognised manifest: {path}\n"
+            "Supported: requirements.txt, pyproject.toml, package.json, "
+            "package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, go.mod, Cargo.toml, pom.xml"
+        )
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        content = fh.read()
+    skipped: List[Skipped] = []
+    return PARSERS[manifest_type](content, skipped), ECOSYSTEM_MAP[manifest_type], skipped
 
 
 def parse_manifest(path: str) -> Tuple[List[Package], str]:
@@ -294,13 +358,5 @@ def parse_manifest(path: str) -> Tuple[List[Package], str]:
 
     Raises ValueError for unrecognised files.
     """
-    manifest_type = detect_manifest(path)
-    if manifest_type is None:
-        raise ValueError(
-            f"Unrecognised manifest: {path}\n"
-            "Supported: requirements.txt, pyproject.toml, package.json, "
-            "package-lock.json, go.mod, Cargo.toml, pom.xml"
-        )
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        content = fh.read()
-    return PARSERS[manifest_type](content), ECOSYSTEM_MAP[manifest_type]
+    packages, ecosystem, _ = parse_manifest_ex(path)
+    return packages, ecosystem

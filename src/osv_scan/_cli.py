@@ -37,12 +37,20 @@ def _print_result(result, use_json: bool, quiet: bool) -> None:
             "packages_scanned": result.packages_scanned,
             "highest_severity": result.highest_severity,
             "elapsed_ms": result.elapsed_ms,
+            "warnings": result.warnings,
+            "skipped": [
+                {"name": s.name, "spec": s.spec, "reason": s.reason}
+                for s in result.skipped
+            ],
             "findings": [
                 {
                     "package": f.package,
                     "version": f.version,
                     "severity": f.highest_severity,
-                    "fix": f.fix_versions[0] if f.fix_versions else None,
+                    # smallest version that clears EVERY vulnerability (None if
+                    # some have no fix); "nearest_fix" is the first partial fix.
+                    "fix": f.recommended_fix,
+                    "nearest_fix": f.fix_versions[0] if f.fix_versions else None,
                     "vulnerabilities": [
                         {
                             "id": v.cve or v.id,
@@ -66,9 +74,21 @@ def _print_result(result, use_json: bool, quiet: bool) -> None:
             f"· {result.packages_scanned} packages\n"
         )
 
+    for w in result.warnings:
+        print(f"  {_c('! ' + w, 'HIGH')}")
+    if result.skipped:
+        shown = ", ".join(s.name for s in result.skipped[:6])
+        extra = len(result.skipped) - 6
+        print(f"    {_c('not checked: ' + shown + (f' (+{extra} more)' if extra > 0 else ''), 'DIM')}")
+    if result.warnings:
+        print()
+
     if not result.has_findings:
         if not quiet:
-            print(f"  {_c('✓ No vulnerabilities found', 'GREEN')}\n")
+            if result.packages_scanned:
+                print(f"  {_c('✓ No known vulnerabilities in the ' + str(result.packages_scanned) + ' packages checked', 'GREEN')}\n")
+            else:
+                print(f"  {_c('Nothing was checked, so there is no result.', 'HIGH')}\n")
         return
 
     for finding in result.findings:
@@ -82,8 +102,13 @@ def _print_result(result, use_json: bool, quiet: bool) -> None:
                 summary = vuln.summary[:90] + ("…" if len(vuln.summary) > 90 else "")
                 print(f"             {summary}")
 
-        if finding.fix_versions:
-            print(f"             {_c('Fix: upgrade to ' + finding.fix_versions[0], 'BOLD')}")
+        fix_all = finding.recommended_fix
+        if fix_all:
+            major = lambda v: v.lstrip("vV").split(".")[0]
+            jump = " (major version upgrade)" if major(fix_all) != major(finding.version) else ""
+            print(f"             {_c('Fix: upgrade to ' + fix_all + ' or later' + jump, 'BOLD')}")
+        elif finding.fix_versions:
+            print(f"             {_c('Partial fix only: ' + finding.fix_versions[0] + ' fixes some issues; no fix is listed for the rest', 'BOLD')}")
         print()
 
     # Summary line
@@ -105,8 +130,8 @@ _FAIL_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 99}
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
 _AUTO_DETECT = [
-    "requirements.txt", "pyproject.toml", "package-lock.json", "package.json",
-    "go.mod", "Cargo.toml", "pom.xml",
+    "requirements.txt", "pyproject.toml", "poetry.lock", "package-lock.json",
+    "yarn.lock", "pnpm-lock.yaml", "package.json", "go.mod", "Cargo.toml", "pom.xml",
 ]
 
 
@@ -115,8 +140,9 @@ def main() -> None:
         prog="dep-scan",
         description=(
             "Scan dependency manifests for known CVEs using OSV.dev.\n"
-            "Supports: requirements.txt, pyproject.toml, package.json, "
-            "package-lock.json, go.mod, Cargo.toml, pom.xml"
+            "Supports: requirements.txt, pyproject.toml, poetry.lock, package.json, "
+            "package-lock.json, yarn.lock, pnpm-lock.yaml, go.mod, Cargo.toml, pom.xml\n"
+            "Exit codes: 0 ok, 1 findings at/above --fail-on, 2 a file could not be scanned."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -138,6 +164,10 @@ def main() -> None:
         help="Exit 1 if findings at this level or above (default: critical)",
     )
     parser.add_argument(
+        "--fail-on-unchecked", action="store_true",
+        help="Exit 1 if a file had nothing checkable (0 packages) instead of passing silently",
+    )
+    parser.add_argument(
         "--quiet", "-q",
         action="store_true",
         help="Suppress informational output, print only findings",
@@ -151,6 +181,7 @@ def main() -> None:
 
     threshold = _FAIL_ORDER[args.fail_on]
     exit_code = 0
+    errored = False
 
     for path in paths:
         if not os.path.exists(path):
@@ -163,6 +194,7 @@ def main() -> None:
             result = scan(path)
         except Exception as exc:
             print(f"Error scanning {path}: {exc}", file=sys.stderr)
+            errored = True  # never report success for a file we could not scan
             continue
 
         _print_result(result, use_json=args.json, quiet=args.quiet)
@@ -170,7 +202,11 @@ def main() -> None:
         if result.highest_severity:
             if _SEV_RANK.get(result.highest_severity, 99) <= threshold:
                 exit_code = 1
+        if args.fail_on_unchecked and result.packages_scanned == 0:
+            exit_code = 1
 
+    if errored and exit_code == 0:
+        exit_code = 2
     sys.exit(exit_code)
 
 

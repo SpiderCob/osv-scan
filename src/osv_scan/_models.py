@@ -32,6 +32,14 @@ class Vulnerability:
 
 
 @dataclass
+class SkippedDependency:
+    """A dependency that is listed in the file but was NOT checked."""
+    name: str
+    spec: str
+    reason: str
+
+
+@dataclass
 class PackageFinding:
     package: str
     version: str
@@ -55,6 +63,30 @@ class PackageFinding:
         """
         parts = re.split(r"[.\-+]", v.lstrip("vV"))
         return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts)
+
+    @property
+    def recommended_fix(self) -> Optional[str]:
+        """The smallest version that clears EVERY known vulnerability, or None.
+
+        ``fix_versions[0]`` is only the nearest fix for *some* vulnerability, so
+        upgrading to it can leave others open (e.g. Django 3.2.0 -> 3.2.1 fixes
+        one issue, while the SQL injection needs 3.2.13). This takes the highest
+        of each vulnerability's nearest upgrade. None means at least one
+        vulnerability has no fix available to upgrade to.
+        """
+        if not self.vulnerabilities:
+            return None
+        key = self._version_key
+        installed = key(self.version)
+        best: Optional[str] = None
+        for v in self.vulnerabilities:
+            upgrades = [fv for fv in v.fixed_versions if key(fv) > installed]
+            if not upgrades:
+                return None
+            nearest = min(upgrades, key=key)
+            if best is None or key(nearest) > key(best):
+                best = nearest
+        return best
 
     @property
     def fix_versions(self) -> List[str]:
@@ -94,6 +126,27 @@ class ScanResult:
     packages_scanned: int
     findings: List[PackageFinding]
     elapsed_ms: int
+    # Entries listed in the file that were not checked (unpinned, property
+    # versions, ...). Empty for results built before 0.2.2.
+    skipped: List[SkippedDependency] = field(default_factory=list)
+
+    @property
+    def warnings(self) -> List[str]:
+        """Reasons a "no findings" result may NOT mean the project is clean."""
+        out: List[str] = []
+        if self.packages_scanned == 0:
+            out.append("No dependencies could be checked in this file, so this is NOT a clean result.")
+        if self.skipped:
+            counts: Dict[str, int] = {}
+            for s in self.skipped:
+                counts[s.reason] = counts.get(s.reason, 0) + 1
+            top = sorted(counts.items(), key=lambda kv: -kv[1])[:2]
+            why = "; ".join(f"{n} {r}" for r, n in top)
+            more = "" if len(counts) <= 2 else "; others"
+            n = len(self.skipped)
+            out.append(f"{n} {'dependency was' if n == 1 else 'dependencies were'} "
+                       f"NOT checked ({why}{more}).")
+        return out
 
     @property
     def has_findings(self) -> bool:

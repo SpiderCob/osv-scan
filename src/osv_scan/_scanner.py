@@ -4,9 +4,9 @@ from __future__ import annotations
 import time
 from typing import Dict, List
 
-from ._models import PackageFinding, ScanResult, Vulnerability
+from ._models import PackageFinding, ScanResult, SkippedDependency, Vulnerability
 from ._osv import query_batch
-from ._parsers import ECOSYSTEM_MAP, PARSERS, detect_manifest, parse_manifest
+from ._parsers import ECOSYSTEM_MAP, PARSERS, detect_manifest, parse_manifest_ex
 
 _SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, None: 4}
 
@@ -16,7 +16,9 @@ def _build_result(
     ecosystem: str,
     source: str,
     start: float,
+    skipped: list | None = None,
 ) -> ScanResult:
+    skipped_deps = [SkippedDependency(n, s, r) for n, s, r in (skipped or [])]
     # Deduplicate by (name, version, ecosystem)
     seen: set = set()
     unique: List[Dict[str, str]] = []
@@ -33,6 +35,7 @@ def _build_result(
             packages_scanned=0,
             findings=[],
             elapsed_ms=int((time.time() - start) * 1000),
+            skipped=skipped_deps,
         )
 
     osv_results = query_batch(unique)
@@ -58,6 +61,7 @@ def _build_result(
         packages_scanned=len(unique),
         findings=findings,
         elapsed_ms=int((time.time() - start) * 1000),
+        skipped=skipped_deps,
     )
 
 
@@ -65,8 +69,9 @@ def scan(path: str) -> ScanResult:
     """
     Scan a dependency manifest file for known CVEs via OSV.dev.
 
-    Supported files: requirements.txt, package.json, package-lock.json,
-    go.mod, Cargo.toml, pom.xml
+    Supported files: requirements.txt, pyproject.toml, package.json,
+    package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, go.mod,
+    Cargo.toml, pom.xml
 
     Parameters
     ----------
@@ -90,8 +95,8 @@ def scan(path: str) -> ScanResult:
     ['2.31.0']
     """
     start = time.time()
-    packages, ecosystem = parse_manifest(path)
-    return _build_result(packages, ecosystem, path, start)
+    packages, ecosystem, skipped = parse_manifest_ex(path)
+    return _build_result(packages, ecosystem, path, start, skipped)
 
 
 def scan_text(content: str, ecosystem: str, source: str = "<text>") -> ScanResult:
@@ -135,12 +140,18 @@ def scan_text(content: str, ecosystem: str, source: str = "<text>") -> ScanResul
         candidates.insert(0, hinted)
 
     packages: list = []
-    for manifest_type in candidates:
+    skipped: list = []
+    for i, manifest_type in enumerate(candidates):
+        attempt_skipped: list = []
         try:
-            packages = PARSERS[manifest_type](content)
+            packages = PARSERS[manifest_type](content, attempt_skipped)
         except Exception:
-            packages = []
+            packages, attempt_skipped = [], []
+        # Report skips from the parser that matched, else from the first
+        # (best-guess) one, so "0 packages" still says why.
+        if packages or i == 0:
+            skipped = attempt_skipped
         if packages:
             break
 
-    return _build_result(packages, ecosystem, source, start)
+    return _build_result(packages, ecosystem, source, start, skipped)

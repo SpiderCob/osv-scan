@@ -1,4 +1,4 @@
-# dep-scanner
+# osv-scan
 
 > Part of **[Spidercob](https://github.com/SpiderCob/spidercob-gateway)**, open-source guardrails for AI agents.
 
@@ -18,7 +18,7 @@ pip install osv-scan
 - `osv-scanner` is a Go binary — not embeddable in Python
 - `pip-audit` is great but Python-only and pulls in several dependencies
 
-`dep-scanner` fills the gap: a **pure stdlib** Python library that scans six ecosystems and works anywhere Python runs.
+`osv-scan` fills the gap: a **pure stdlib** Python library that scans six ecosystems and works anywhere Python runs.
 
 ---
 
@@ -30,6 +30,9 @@ pip install osv-scan
 | `pyproject.toml` | PyPI |
 | `package.json` | npm |
 | `package-lock.json` | npm |
+| `yarn.lock` (classic and Berry) | npm |
+| `pnpm-lock.yaml` (v5, v6, v9) | npm |
+| `poetry.lock` | PyPI |
 | `go.mod` | Go |
 | `Cargo.toml` | crates.io |
 | `pom.xml` | Maven |
@@ -37,8 +40,31 @@ pip install osv-scan
 `pyproject.toml` support covers PEP 621's `[project.dependencies]` and
 `[project.optional-dependencies].*` arrays — like `requirements.txt`, only
 exact (`==`) pins are checked, since a version range can't be looked up in
-OSV. Poetry's `[tool.poetry.dependencies]` table format (a different
-structure) isn't supported.
+OSV. Poetry's `[tool.poetry.dependencies]` table format isn't read from
+`pyproject.toml`; scan `poetry.lock` instead.
+
+**Prefer lockfiles.** `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml` and
+`poetry.lock` list every resolved package, transitive ones included. A
+`package.json` or `requirements.txt` only lists what you wrote, and
+`package.json` ranges are checked at their lower bound.
+
+### What is *not* checked (and how you find out)
+
+A "no vulnerabilities" result only covers what was actually checked. Entries
+that can't be looked up are skipped, and since 0.2.2 they are reported instead
+of passing silently: unpinned requirements, Maven `${property}` versions and
+versions inherited from a parent POM, git/file dependencies, and `-r` includes.
+
+```
+$ dep-scan pom.xml
+  ! No dependencies could be checked in this file, so this is NOT a clean result.
+  ! 3 dependencies were NOT checked (3 version is a property placeholder, not resolved).
+```
+
+Use `--fail-on-unchecked` to make CI fail when nothing could be checked, and
+read `result.warnings` / `result.skipped` from Python. Exit code 2 means a file
+could not be scanned at all (for example OSV.dev was unreachable); it is never
+reported as success.
 
 ---
 
@@ -98,7 +124,8 @@ print(len(result.findings))          # 3
 
 for finding in result.critical:
     print(finding.package, finding.version)
-    print("Fix:", finding.fix_versions[0] if finding.fix_versions else "none")
+    # smallest version that clears EVERY vulnerability, or None if some have no fix
+    print("Fix:", finding.recommended_fix or "no complete fix available")
 
 # scan content directly (no file needed)
 result = osv_scan.scan_text(
@@ -127,6 +154,8 @@ data = result.to_dict()
 | `critical` | `list[PackageFinding]` | Only CRITICAL findings |
 | `high` | `list[PackageFinding]` | Only HIGH findings |
 | `has_findings` | `bool` | True if any vulnerabilities found |
+| `skipped` | `list[SkippedDependency]` | Entries in the file that were **not** checked |
+| `warnings` | `list[str]` | Why a no-findings result may not mean clean |
 
 ---
 
