@@ -111,12 +111,18 @@ def parse_requirements(content: str, skipped: Optional[List[Skipped]] = None) ->
     return packages
 
 
-def parse_package_json(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
+def parse_package_json(
+    content: str, skipped: Optional[List[Skipped]] = None, *, strict: bool = False,
+) -> List[Package]:
     """Parse package.json dependencies + devDependencies."""
     try:
         data = json.loads(content)
-    except Exception:
+    except json.JSONDecodeError:
+        if strict:
+            raise
         return []
+    if strict and not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
 
     packages: List[Package] = []
     for section in ("dependencies", "devDependencies", "peerDependencies"):
@@ -137,12 +143,18 @@ def parse_package_json(content: str, skipped: Optional[List[Skipped]] = None) ->
     return packages
 
 
-def parse_package_lock(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
+def parse_package_lock(
+    content: str, skipped: Optional[List[Skipped]] = None, *, strict: bool = False,
+) -> List[Package]:
     """Parse package-lock.json (v1, v2, v3)."""
     try:
         data = json.loads(content)
-    except Exception:
+    except json.JSONDecodeError:
+        if strict:
+            raise
         return []
+    if strict and not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
 
     packages: List[Package] = []
 
@@ -231,12 +243,16 @@ def parse_cargo_toml(content: str, skipped: Optional[List[Skipped]] = None) -> L
     return packages
 
 
-def parse_pom_xml(content: str, skipped: Optional[List[Skipped]] = None) -> List[Package]:
+def parse_pom_xml(
+    content: str, skipped: Optional[List[Skipped]] = None, *, strict: bool = False,
+) -> List[Package]:
     """Parse Maven pom.xml <dependency> blocks."""
     packages: List[Package] = []
     try:
         root = ET.fromstring(content)
-    except Exception:
+    except ET.ParseError:
+        if strict:
+            raise
         return []
 
     ns = ""
@@ -349,7 +365,12 @@ def parse_manifest_ex(path: str) -> Tuple[List[Package], str, List[Skipped]]:
     with open(path, encoding="utf-8", errors="replace") as fh:
         content = fh.read()
     skipped: List[Skipped] = []
-    return PARSERS[manifest_type](content, skipped), ECOSYSTEM_MAP[manifest_type], skipped
+    parser = PARSERS[manifest_type]
+    if manifest_type in ("package_json", "package_lock", "pom_xml"):
+        packages = parser(content, skipped, strict=True)
+    else:
+        packages = parser(content, skipped)
+    return packages, ECOSYSTEM_MAP[manifest_type], skipped
 
 
 def parse_manifest(path: str) -> Tuple[List[Package], str]:
