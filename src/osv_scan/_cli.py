@@ -165,7 +165,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--fail-on-unchecked", action="store_true",
-        help="Exit 1 if a file had nothing checkable (0 packages) instead of passing silently",
+        help="Exit 1 if no manifests are found or a file has nothing checkable (0 packages)",
     )
     parser.add_argument(
         "--quiet", "-q",
@@ -177,7 +177,7 @@ def main() -> None:
     paths = args.paths or [p for p in _AUTO_DETECT if os.path.exists(p)]
     if not paths:
         print("No manifest files found. Pass a file or run from a project directory.", file=sys.stderr)
-        sys.exit(0)
+        sys.exit(1 if args.fail_on_unchecked else 0)
 
     threshold = _FAIL_ORDER[args.fail_on]
     exit_code = 0
@@ -186,9 +186,11 @@ def main() -> None:
     for path in paths:
         if not os.path.exists(path):
             print(f"File not found: {path}", file=sys.stderr)
+            errored = True
             continue
         if detect_manifest(path) is None:
             print(f"Unrecognised manifest: {path}", file=sys.stderr)
+            errored = True
             continue
         try:
             result = scan(path)
@@ -205,9 +207,7 @@ def main() -> None:
         if args.fail_on_unchecked and result.packages_scanned == 0:
             exit_code = 1
 
-    if errored and exit_code == 0:
-        exit_code = 2
-    sys.exit(exit_code)
+    sys.exit(2 if errored else exit_code)
 
 
 if __name__ == "__main__":

@@ -180,6 +180,70 @@ class Cli(unittest.TestCase):
                 return e.code, buf.getvalue()
         return None, buf.getvalue()
 
+    def test_missing_explicit_manifest_exits_2(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()) as err:
+            p = os.path.join(d, "requirements.txt")
+            code, _ = self._run([p])
+        self.assertEqual(code, 2)
+        self.assertIn(f"File not found: {p}", err.getvalue())
+
+    def test_unsupported_explicit_manifest_exits_2(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()) as err:
+            p = os.path.join(d, "README.md")
+            with open(p, "w") as f:
+                f.write("# Sample project\n")
+            code, _ = self._run([p])
+        self.assertEqual(code, 2)
+        self.assertIn(f"Unrecognised manifest: {p}", err.getvalue())
+
+    def test_malformed_explicit_manifest_exits_2(self):
+        import contextlib, io, tempfile
+        cases = (
+            ("package-lock.json", '{"lockfileVersion": 3, "packages": {', "line 1"),
+            ("package-lock.json", "[]", "Expected a JSON object"),
+            ("package.json", '{"dependencies":', "line 1"),
+            ("pom.xml", "<project>", "line 1"),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            for name, contents, detail in cases:
+                with self.subTest(name=name, contents=contents):
+                    p = os.path.join(d, name)
+                    with open(p, "w") as f:
+                        f.write(contents)
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        code, out = self._run([p])
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn(f"Error scanning {p}: ", err.getvalue())
+                    self.assertIn(detail, err.getvalue())
+
+    def test_auto_detect_without_manifests(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            try:
+                os.chdir(d)
+                for argv, expected in (([], 0), (["--fail-on-unchecked"], 1)):
+                    with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
+                        code, _ = self._run(argv)
+                        self.assertEqual(code, expected)
+                        self.assertIn("No manifest files found", err.getvalue())
+            finally:
+                os.chdir(cwd)
+
+    def test_scan_error_takes_precedence_over_unchecked(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            empty = os.path.join(d, "package-lock.json")
+            missing = os.path.join(d, "requirements.txt")
+            with open(empty, "w") as f:
+                f.write('{"lockfileVersion": 3, "packages": {}}')
+            code, out = self._run([missing, empty, "--fail-on-unchecked"])
+        self.assertEqual(code, 2)
+        self.assertIn("Nothing was checked", out)
+
     def test_osv_outage_exits_2_not_0(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

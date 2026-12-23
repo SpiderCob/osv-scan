@@ -61,10 +61,11 @@ $ dep-scan pom.xml
   ! 3 dependencies were NOT checked (3 version is a property placeholder, not resolved).
 ```
 
-Use `--fail-on-unchecked` to make CI fail when nothing could be checked, and
-read `result.warnings` / `result.skipped` from Python. Exit code 2 means a file
-could not be scanned at all (for example OSV.dev was unreachable); it is never
-reported as success.
+Use `--fail-on-unchecked` to exit 1 when auto-detection finds no manifests or
+a manifest has no checkable dependencies. Read `result.warnings` /
+`result.skipped` from Python. Exit code 2 means a file could not be scanned
+(for example, a missing or unsupported input, malformed JSON or XML, or an
+OSV.dev outage). Scan errors take precedence over exit code 1.
 
 ---
 
