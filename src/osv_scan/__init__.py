@@ -4,7 +4,7 @@ from __future__ import annotations
 from ._models import PackageFinding, ScanResult, SkippedDependency, Vulnerability
 from ._scanner import scan, scan_text
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 __all__ = [
     "scan",
     "scan_text",
