@@ -418,6 +418,60 @@ class TestScanResult(unittest.TestCase):
         self.assertNotIn("LOW", d)
 
 
+class TestScanAdvisories(unittest.TestCase):
+    def test_duplicate_cve_merges_metadata_in_either_order(self):
+        sparse = {
+            "id": "PYSEC-test",
+            "cve": "CVE-2026-12345",
+            "aliases": ["CVE-2026-12345"],
+            "summary": "",
+            "details": "Details from the OSV advisory",
+            "severity": "HIGH",
+            "fixed_versions": ["3.15", "3.16"],
+            "published": "2026-05-19",
+        }
+        rich = {
+            "id": "GHSA-test",
+            "cve": "CVE-2026-12345",
+            "aliases": ["CVE-2026-12345", "VENDOR-test"],
+            "summary": "Advisory summary",
+            "severity": "MEDIUM",
+            "fixed_versions": ["3.15"],
+            "published": "2026-06-05",
+        }
+        for advisories in ([sparse, rich], [rich, sparse]):
+            with self.subTest(first=advisories[0]["id"]):
+                with patch("osv_scan._scanner.query_batch", return_value=[advisories]):
+                    result = osv_scan.scan_text("idna==3.11", ecosystem="PyPI")
+
+                finding, = result.findings
+                self.assertEqual(len(finding.vulnerabilities), 1)
+                vuln, = finding.vulnerabilities
+                self.assertEqual(vuln.id, "GHSA-test")
+                self.assertEqual(vuln.cve, "CVE-2026-12345")
+                self.assertCountEqual(vuln.aliases, ["CVE-2026-12345", "PYSEC-test", "VENDOR-test"])
+                self.assertEqual(vuln.summary, "Advisory summary")
+                self.assertEqual(vuln.details, "Details from the OSV advisory")
+                self.assertEqual(vuln.severity, "HIGH")
+                self.assertEqual(vuln.fixed_versions, ["3.15", "3.16"])
+                self.assertEqual(vuln.published, "2026-05-19")
+
+    def test_distinct_advisories_and_packages_stay_separate(self):
+        advisories = [
+            {"id": "GHSA-one", "cve": "CVE-2026-12345"},
+            {"id": "GHSA-two"},
+            {"id": "GHSA-three"},
+        ]
+        with patch("osv_scan._scanner.query_batch", return_value=[advisories, advisories, []]):
+            result = osv_scan.scan_text("one==1\ntwo==1\nthree==1", ecosystem="PyPI")
+
+        self.assertEqual(result.packages_scanned, 3)
+        self.assertEqual([f.package for f in result.findings], ["one", "two"])
+        for finding in result.findings:
+            self.assertEqual([v.id for v in finding.vulnerabilities],
+                             ["GHSA-one", "GHSA-two", "GHSA-three"])
+
+
 # ---------------------------------------------------------------------------
 # Integration test (hits OSV.dev — skipped in offline CI)
 # ---------------------------------------------------------------------------

@@ -2,13 +2,39 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, List
+from dataclasses import replace
+from typing import Any, Dict, List
 
 from ._models import PackageFinding, ScanResult, SkippedDependency, Vulnerability
 from ._osv import query_batch
 from ._parsers import ECOSYSTEM_MAP, PARSERS, detect_manifest, parse_manifest_ex
 
 _SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, None: 4}
+
+
+def _merge_advisories(advisories: List[Dict[str, Any]]) -> List[Vulnerability]:
+    merged: Dict[str, Vulnerability] = {}
+    for advisory in advisories:
+        vuln = Vulnerability._from_dict(advisory)
+        key = vuln.cve or vuln.id
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = vuln
+            continue
+
+        primary, other = existing, vuln
+        if len((other.summary or "").strip()) > len((primary.summary or "").strip()):
+            primary, other = other, primary
+        aliases = dict.fromkeys([*primary.aliases, *other.aliases, other.id])
+        merged[key] = replace(
+            primary,
+            aliases=[alias for alias in aliases if alias and alias != primary.id],
+            details=max(primary.details, other.details, key=len),
+            severity=min((primary.severity, other.severity), key=lambda s: _SEV_ORDER.get(s, 4)),
+            fixed_versions=sorted(set(primary.fixed_versions) | set(other.fixed_versions)),
+            published=min(filter(None, (primary.published, other.published)), default=""),
+        )
+    return list(merged.values())
 
 
 def _build_result(
@@ -49,7 +75,7 @@ def _build_result(
                 package=pkg["name"],
                 version=pkg["version"],
                 ecosystem=pkg["ecosystem"],
-                vulnerabilities=[Vulnerability._from_dict(v) for v in vulns],
+                vulnerabilities=_merge_advisories(vulns),
             )
         )
 
